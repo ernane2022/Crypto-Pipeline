@@ -1,0 +1,67 @@
+version: "3.9"
+
+volumes:
+  shared_data:
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 10
+
+  api:
+    build: ./api
+    ports:
+      - "8000:8000"
+    volumes:
+      - shared_data:/data
+      - ./input:/input
+      - ./output:/output
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - AES_KEY_B64=${AES_KEY_B64}
+      - BASE_IV_HEX=${BASE_IV_HEX}
+      - CHUNK_SIZE=5242880
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: ./worker
+    volumes:
+      - shared_data:/data
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - AES_KEY_B64=${AES_KEY_B64}
+      - BASE_IV_HEX=${BASE_IV_HEX}
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      replicas: 4   # escala com: docker compose up --scale worker=8
+
+  joiner:
+    build: ./joiner
+    volumes:
+      - shared_data:/data
+      - ./output:/output
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - AES_KEY_B64=${AES_KEY_B64}
+      - BASE_IV_HEX=${BASE_IV_HEX}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    environment:
+      - API_URL=http://api:8000
+    depends_on:
+      - api

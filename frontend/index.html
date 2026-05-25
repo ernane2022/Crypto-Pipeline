@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crypto Pipeline</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #0f1117; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: #1a1d27; border: 1px solid #2d3148; border-radius: 16px; padding: 40px; width: 100%; max-width: 560px; }
+    h1 { font-size: 22px; font-weight: 600; margin-bottom: 6px; }
+    .sub { color: #64748b; font-size: 14px; margin-bottom: 32px; }
+
+    .drop-zone { border: 2px dashed #2d3148; border-radius: 12px; padding: 40px; text-align: center; cursor: pointer; transition: all .2s; }
+    .drop-zone:hover, .drop-zone.drag { border-color: #6366f1; background: #1e2035; }
+    .drop-zone i { font-size: 36px; color: #6366f1; margin-bottom: 12px; display: block; }
+    .drop-zone p { color: #94a3b8; font-size: 14px; }
+    .drop-zone input { display: none; }
+    .file-name { margin-top: 10px; font-size: 13px; color: #6366f1; font-weight: 500; }
+
+    .scale-row { display: flex; align-items: center; gap: 12px; margin: 24px 0; }
+    .scale-row label { font-size: 14px; color: #94a3b8; white-space: nowrap; }
+    input[type=range] { flex: 1; accent-color: #6366f1; }
+    .scale-val { font-size: 14px; font-weight: 600; color: #6366f1; min-width: 24px; text-align: right; }
+
+    button { width: 100%; padding: 14px; background: #6366f1; color: #fff; border: none; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; transition: background .2s; }
+    button:hover { background: #4f46e5; }
+    button:disabled { background: #2d3148; color: #64748b; cursor: not-allowed; }
+
+    .progress-wrap { margin-top: 28px; display: none; }
+    .progress-wrap.show { display: block; }
+    .prog-label { display: flex; justify-content: space-between; font-size: 13px; color: #94a3b8; margin-bottom: 8px; }
+    .prog-bar { height: 8px; background: #2d3148; border-radius: 4px; overflow: hidden; }
+    .prog-fill { height: 100%; background: linear-gradient(90deg, #6366f1, #8b5cf6); border-radius: 4px; transition: width .4s; width: 0%; }
+
+    .parts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 8px; margin-top: 20px; }
+    .part-chip { background: #2d3148; border-radius: 8px; padding: 8px; text-align: center; font-size: 12px; color: #64748b; transition: all .3s; }
+    .part-chip.done { background: #1a2e1a; color: #4ade80; border: 1px solid #166534; }
+    .part-chip.active { background: #1e1e35; color: #818cf8; border: 1px solid #4338ca; animation: pulse .8s ease-in-out infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.6} }
+
+    .status-msg { margin-top: 20px; font-size: 14px; color: #94a3b8; text-align: center; }
+    .status-msg.done { color: #4ade80; }
+    .status-msg.error { color: #f87171; }
+
+    .download-btn { margin-top: 16px; display: none; padding: 12px; background: #166534; color: #4ade80; border: 1px solid #166534; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer; text-align: center; text-decoration: none; }
+    .download-btn.show { display: block; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <h1>🔐 Crypto Pipeline</h1>
+  <p class="sub">Divisão paralela + AES-256-GCM com workers Redis</p>
+
+  <div class="drop-zone" id="drop" onclick="document.getElementById('file-input').click()">
+    <i>📂</i>
+    <p>Clique ou arraste um arquivo aqui</p>
+    <p class="file-name" id="fname"></p>
+    <input type="file" id="file-input">
+  </div>
+
+  <div class="scale-row">
+    <label>Workers</label>
+    <input type="range" id="workers" min="1" max="8" value="4" oninput="document.getElementById('wval').textContent=this.value">
+    <span class="scale-val" id="wval">4</span>
+  </div>
+
+  <button id="btn" onclick="startJob()" disabled>Enviar e criptografar</button>
+
+  <div class="progress-wrap" id="prog-wrap">
+    <div class="prog-label">
+      <span id="prog-text">Aguardando...</span>
+      <span id="prog-pct">0%</span>
+    </div>
+    <div class="prog-bar"><div class="prog-fill" id="prog-fill"></div></div>
+    <div class="parts-grid" id="parts-grid"></div>
+    <div class="status-msg" id="status-msg"></div>
+    <a class="download-btn" id="dl-btn" href="#">⬇ Baixar arquivo reconstruído</a>
+  </div>
+</div>
+
+<script>
+const API = 'http://localhost:8000';
+let selectedFile = null, pollTimer = null;
+
+document.getElementById('file-input').addEventListener('change', e => setFile(e.target.files[0]));
+
+const drop = document.getElementById('drop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('drag'); setFile(e.dataTransfer.files[0]); });
+
+function setFile(f) {
+  selectedFile = f;
+  document.getElementById('fname').textContent = `${f.name} (${(f.size/1024/1024).toFixed(2)} MB)`;
+  document.getElementById('btn').disabled = false;
+}
+
+async function startJob() {
+  if (!selectedFile) return;
+  document.getElementById('btn').disabled = true;
+  document.getElementById('prog-wrap').classList.add('show');
+  document.getElementById('dl-btn').classList.remove('show');
+  document.getElementById('status-msg').textContent = 'Enviando arquivo...';
+  document.getElementById('status-msg').className = 'status-msg';
+
+  const fd = new FormData();
+  fd.append('file', selectedFile);
+
+  const res  = await fetch(`${API}/upload`, { method: 'POST', body: fd });
+  const data = await res.json();
+  const { job_id, num_parts } = data;
+
+  // Monta os chips das partes
+  const grid = document.getElementById('parts-grid');
+  grid.innerHTML = '';
+  for (let i = 0; i < num_parts; i++) {
+    const chip = document.createElement('div');
+    chip.className = 'part-chip active';
+    chip.id = `chip-${i}`;
+    chip.textContent = `parte ${i}`;
+    grid.appendChild(chip);
+  }
+
+  pollStatus(job_id, num_parts);
+}
+
+function pollStatus(job_id, num_parts) {
+  pollTimer = setInterval(async () => {
+    const res  = await fetch(`${API}/status/${job_id}`);
+    const meta = await res.json();
+
+    const done = meta.done_parts || 0;
+    const pct  = Math.round((done / num_parts) * 100);
+
+    document.getElementById('prog-fill').style.width = pct + '%';
+    document.getElementById('prog-pct').textContent  = pct + '%';
+
+    // Atualiza chips
+    for (let i = 0; i < done; i++) {
+      const chip = document.getElementById(`chip-${i}`);
+      if (chip) { chip.className = 'part-chip done'; chip.textContent = `parte ${i} ✓`; }
+    }
+
+    const statusMap = {
+      queued:     'Na fila...',
+      splitting:  'Dividindo arquivo...',
+      encrypting: `Criptografando partes (${done}/${num_parts})...`,
+      joining:    'Remontando arquivo...',
+      done:       'Concluído!',
+      error:      `Erro: ${meta.error}`,
+    };
+    document.getElementById('prog-text').textContent  = statusMap[meta.status] || meta.status;
+    document.getElementById('status-msg').textContent = statusMap[meta.status] || '';
+
+    if (meta.status === 'done') {
+      clearInterval(pollTimer);
+      document.getElementById('prog-fill').style.width = '100%';
+      document.getElementById('prog-pct').textContent  = '100%';
+      document.getElementById('status-msg').className  = 'status-msg done';
+      const dlBtn = document.getElementById('dl-btn');
+      dlBtn.href = `${API}/download/${job_id}`;
+      dlBtn.classList.add('show');
+      document.getElementById('btn').disabled = false;
+    }
+
+    if (meta.status === 'error') {
+      clearInterval(pollTimer);
+      document.getElementById('status-msg').className = 'status-msg error';
+      document.getElementById('btn').disabled = false;
+    }
+  }, 1000);
+}
+</script>
+</body>
+</html>
